@@ -1,0 +1,237 @@
+openapi: 3.1.0
+info:
+  title: AI SQL Analyst API (Service A)
+  version: 1.0.0
+  description: >
+    Natural-language questions answered from a read-only MySQL database.
+    Success responses conform to the five-field contract fixed by Constitution
+    Principle II. Failures are returned as a separate ErrorResponse with a
+    non-2xx status (spec FR-020a) and never as extra fields on the success shape.
+
+servers:
+  - url: http://127.0.0.1:8000
+    description: Local development
+
+paths:
+  /ask:
+    post:
+      summary: Answer a natural-language question
+      operationId: ask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AskRequest' }
+      responses:
+        '200':
+          description: Analysed answer
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnalystResponse' }
+        '400':
+          description: INVALID_QUESTION, UNSAFE_SQL, or QUERY_EXECUTION_FAILED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: SQL_GENERATION_FAILED — model produced no usable statement
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '500':
+          description: INTERNAL_ERROR — structured body, never a stack trace
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '502':
+          description: LLM_UNAVAILABLE — Colab/ngrok endpoint unreachable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: DATABASE_UNAVAILABLE
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '504':
+          description: QUERY_TIMEOUT — exceeded the 10 second limit
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /health:
+    get:
+      summary: Report readiness of both dependencies
+      operationId: health
+      description: >
+        Always returns 200, including when a dependency is down (FR-021, FR-023).
+        The service must start and serve this route with the LLM unreachable.
+      responses:
+        '200':
+          description: Health report
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+
+  /schema:
+    get:
+      summary: Return the introspected database schema (debugging)
+      operationId: getSchema
+      responses:
+        '200':
+          description: Introspected schema
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DatabaseSchema' }
+        '503':
+          description: DATABASE_UNAVAILABLE — never an empty schema (FR-022)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+components:
+  schemas:
+
+    AskRequest:
+      type: object
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Must not be whitespace-only.
+          examples: ['Show the best-selling products']
+
+    AnalystResponse:
+      type: object
+      additionalProperties: false
+      required: [sql, columns, rows, analysis, chart_spec]
+      properties:
+        sql:
+          type: string
+          description: The validated statement that was executed.
+        columns:
+          type: array
+          items: { type: string }
+        rows:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            additionalProperties: true
+          description: Keys of every row equal `columns`. Capped at 200 (FR-009).
+        analysis:
+          type: string
+          description: >
+            2-4 sentences referring to the returned values. States truncation
+            when the 200-row cap was hit.
+        chart_spec: { $ref: '#/components/schemas/ChartSpec' }
+      examples:
+        - sql: "SELECT product_name, SUM(quantity) AS total_sales FROM order_items GROUP BY product_name ORDER BY total_sales DESC"
+          columns: [product_name, total_sales]
+          rows:
+            - { product_name: 'Widget A', total_sales: 1420 }
+            - { product_name: 'Widget B', total_sales: 980 }
+          analysis: >
+            Widget A leads with 1,420 units, about 45% ahead of Widget B at 980.
+            The top two products account for most of the volume shown, and the
+            remaining items fall off sharply.
+          chart_spec:
+            chart_type: bar
+            x: product_name
+            y: total_sales
+            series: null
+
+    ChartSpec:
+      type: object
+      required: [chart_type]
+      properties:
+        chart_type:
+          type: string
+          enum: [bar, line, pie, scatter, table]
+        x:
+          type: [string, 'null']
+          description: Must name a column present in `columns` (FR-013).
+        y:
+          type: [string, 'null']
+          description: Must name a column present in `columns` (FR-013).
+        series:
+          type: [string, 'null']
+
+    ErrorResponse:
+      type: object
+      required: [error, message]
+      properties:
+        error: { $ref: '#/components/schemas/ErrorCategory' }
+        message:
+          type: string
+          description: Safe to display. Never contains credentials or endpoint URLs (FR-020).
+        detail:
+          type: [string, 'null']
+      examples:
+        - error: UNSAFE_SQL
+          message: "The generated query was rejected because it is not a read-only statement."
+          detail: "Statement does not begin with SELECT or WITH."
+
+    ErrorCategory:
+      type: string
+      enum:
+        - INVALID_QUESTION
+        - UNSAFE_SQL
+        - SQL_GENERATION_FAILED
+        - QUERY_EXECUTION_FAILED
+        - QUERY_TIMEOUT
+        - LLM_UNAVAILABLE
+        - DATABASE_UNAVAILABLE
+        - INTERNAL_ERROR
+
+    HealthResponse:
+      type: object
+      required: [status, dependencies]
+      properties:
+        status:
+          type: string
+          enum: [healthy, degraded]
+        dependencies:
+          type: array
+          items: { $ref: '#/components/schemas/DependencyStatus' }
+
+    DependencyStatus:
+      type: object
+      required: [name, healthy]
+      properties:
+        name:
+          type: string
+          enum: [mysql, llm]
+        healthy: { type: boolean }
+        detail: { type: [string, 'null'] }
+
+    DatabaseSchema:
+      type: object
+      required: [database, tables, truncated]
+      properties:
+        database: { type: string }
+        truncated:
+          type: boolean
+          description: True when trimmed to MAX_SCHEMA_CHARS.
+        tables:
+          type: array
+          items: { $ref: '#/components/schemas/TableInfo' }
+
+    TableInfo:
+      type: object
+      required: [name, columns]
+      properties:
+        name: { type: string }
+        columns:
+          type: array
+          items: { $ref: '#/components/schemas/ColumnInfo' }
+
+    ColumnInfo:
+      type: object
+      required: [name, data_type, nullable]
+      properties:
+        name: { type: string }
+        data_type: { type: string }
+        nullable: { type: boolean }

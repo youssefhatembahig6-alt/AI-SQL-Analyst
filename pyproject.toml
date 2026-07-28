@@ -1,0 +1,20 @@
+[project]
+name = "ai-sql-analyst"
+version = "1.0.0"
+description = "Natural language to SQL analytics agent over a read-only MySQL database"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = [
+    "integration: requires a live MySQL server (deselect with -m 'not integration')",
+]
+
+[tool.mypy]
+python_version = "3.11"
+disallow_untyped_defs = true
+warn_return_any = true
+warn_unused_ignores = true
+ignore_missing_imports = true
